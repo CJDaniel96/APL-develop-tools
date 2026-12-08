@@ -1,6 +1,6 @@
 # APL Develop Tools
 
-AOI（自動光學檢測）開發用的工具集合。目前包含六支 CLI：
+AOI（自動光學檢測）開發用的工具集合。目前包含七支 CLI：
 
 | 工具 | 說明 |
 | --- | --- |
@@ -9,6 +9,7 @@ AOI（自動光學檢測）開發用的工具集合。目前包含六支 CLI：
 | [`scripts/group_images.py`](scripts/group_images.py) | 將裁切後的影像依光源篩選，並依 Component Name 分類到子資料夾 |
 | [`scripts/rotate_images.py`](scripts/rotate_images.py) | 依 pixel size 判斷方向，將影像統一旋轉為橫向或豎向 |
 | [`scripts/yolo_classify.py`](scripts/yolo_classify.py) | 使用 Ultralytics YOLO detection／OBB 推論，依框與 label 規則分類保存到 OK/NG |
+| [`scripts/summarize_yolo.py`](scripts/summarize_yolo.py) | 統計已輸出的 YOLO OK／NG 影像，匯出簡報用 PNG 圖表與 CSV |
 | [`scripts/e2e_infer.py`](scripts/e2e_infer.py) | end-to-end 推論驗證：方向校正 → YOLO → HOAM 類別路由 → anomaly 模型 |
 
 ## 環境需求
@@ -709,6 +710,30 @@ uv run scripts/yolo_classify.py -m ./best.pt -s ./IMAGES -o ./RESULTS \
 
 單張影像推論或儲存失敗不會中斷整批工作，最後離開碼為 `1`；來源／模型／label
 無效時為 `2`；全部成功時為 `0`。
+
+## summarize_yolo.py
+
+傳入 `yolo_classify.py` 的 `--output-dir`，即可統計已輸出的影像。直接執行時會提示輸入路徑，
+也可用 `--input` 指定路徑：
+
+```bash
+uv run scripts/summarize_yolo.py
+uv run scripts/summarize_yolo.py --input "./YOLO OUT" --output-dir ./REPORT
+```
+
+預設輸出到 `<input>/report/`，圖表是可插入 PowerPoint 的 300 dpi PNG：
+
+| 檔案 | 內容 |
+| --- | --- |
+| `ok_ng_overview.png` | 總張數、OK／NG 張數及各自占總判定張數的百分比 |
+| `ng_breakdown.png` | NG 子類別按張數排序，標示張數和占全部 NG 的百分比 |
+| `summary.csv` | OK／NG 彙總和 NG 子類別明細，含占全部影像及占 NG 的百分比欄位 |
+
+同一分類內的 `original/` 和 `inference/` 同名影像只計一次，XML 與 JSON 資料會略過。
+也支援直接放在 `OK/` 或 `NG/` 下的影像。只有其中一類時，另一類記為 0。
+若推論時用了自訂副檔名，可加 `--ext` 指定相同的清單。
+統計範圍是資料夾中現有的影像，做單批簡報時請使用該批專用的推論輸出目錄。
+同一報告目錄再次執行時會更新上述三個檔案。
 
 ## e2e_infer.py
 
