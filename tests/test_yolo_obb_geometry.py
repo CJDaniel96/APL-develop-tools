@@ -353,6 +353,37 @@ class ObbRuleTest(unittest.TestCase):
         self.assertIn("angle", decision.reason)
         self.assertIn("centre distance 10.00px exceeds", decision.reason)
 
+    def test_defect_overlap_uses_only_ok_boxes_within_center_limit(self) -> None:
+        centered = obb((100, 50), width=40)
+        duplicate = obb((102, 50), width=40, confidence=0.8)
+        distant_defect = Detection(1, "dent", 0.9, (121, 49, 123, 51))
+        centered_defect = Detection(2, "crack", 0.9, (79, 49, 81, 51))
+        for limit, defects, expected_folder, qualifying in (
+            (None, [distant_defect], "dent", (distant_defect,)),
+            (1, [distant_defect], "OK", ()),
+            (1, [distant_defect, centered_defect], "crack", (centered_defect,)),
+            (2, [distant_defect], "dent", (distant_defect,)),
+        ):
+            with self.subTest(limit=limit, expected_folder=expected_folder):
+                decision = classify_detections(
+                    [centered, duplicate, *defects], 5, 1, (200, 100), 0.5,
+                    obb_rules=ObbRules(max_center_distance_px=limit),
+                )
+                self.assertEqual(decision.folder, expected_folder)
+                self.assertEqual(decision.qualifying_ng, qualifying)
+
+    def test_defect_on_distant_ok_box_does_not_choose_ng_category(self) -> None:
+        distant = obb((120, 50))
+        defect = Detection(1, "dent", 0.9, (129, 49, 131, 51))
+        decision = classify_detections(
+            [distant, defect], 5, 1, (200, 100), 0.5,
+            obb_rules=ObbRules(max_center_distance_px=10),
+        )
+        self.assertFalse(decision.is_ok)
+        self.assertEqual(decision.folder, "_ok_rule")
+        self.assertEqual(decision.qualifying_ng, ())
+        self.assertIn("centre distance 20.00px exceeds", decision.reason)
+
 
 class ObbCliTest(unittest.TestCase):
     def arguments(self, root: Path) -> list[str]:

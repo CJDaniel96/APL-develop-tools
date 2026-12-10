@@ -7,17 +7,19 @@ An image is OK only when:
   ``--ok-count`` times, or at least once when ``--skip-ok-count`` is used;
 * at least one counted OK object's centre is in the configured image-centre
   region;
-* no non-OK bounding box is fully contained by an OK bounding box.
+* no non-OK bounding box overlaps an eligible OK bounding box by positive area;
 * enabled OBB angle, centre-distance and pairwise-separation limits pass.
 
 Both regular detection and oriented bounding box (OBB) models are supported.
-OBB containment uses the rotated corners, while Pascal VOC annotations use
+OBB overlap uses the rotated corners, while Pascal VOC annotations use
 the axis-aligned enclosing rectangle because VOC cannot retain rotation.
 
-Non-OK detections outside every OK bounding box are ignored.  If an image has
-no OK detection, any non-OK detection makes it NG.  NG images are saved below
-the class-name folder of the qualifying NG detection with the smallest class
-id.  Rule failures without such a detection use a diagnostic folder.
+All original OK boxes are eligible for overlap checks unless a centre-distance
+limit is enabled, in which case only boxes within that distance are eligible.
+If an image has no OK detection, any non-OK detection makes it NG. NG images
+are saved below the class-name folder of the qualifying NG detection with the
+smallest class id. Rule failures without such a detection use a diagnostic
+folder.
 
 Each final category contains an ``inference`` directory for rendered
 detections and an ``original`` directory for unannotated images plus Pascal VOC
@@ -116,6 +118,11 @@ class ObbRules:
             self.max_center_distance_px,
             self.min_edge_distance_px,
         ))
+
+    def allows_center_distance(self, distance_px: float) -> bool:
+        """Return whether the distance is within the optional inclusive limit."""
+        limit = self.max_center_distance_px
+        return limit is None or distance_px <= limit + 1e-6
 
 
 @dataclass(frozen=True)
@@ -364,6 +371,14 @@ def detection_corners(
     return ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
 
 
+def _box_center(corners: Sequence[tuple[float, float]]) -> tuple[float, float]:
+    """Return the centre of a box from its vertices."""
+    return (
+        sum(x for x, _ in corners) / len(corners),
+        sum(y for _, y in corners) / len(corners),
+    )
+
+
 def obb_angle_degrees(detection: Detection) -> float:
     """Return the long-axis angle clockwise from horizontal in [-90, 90).
 
@@ -457,12 +472,12 @@ def measure_ok_objects(
 ) -> ObbMeasurements:
     """Measure counted OK OBBs using original-image pixel coordinates."""
     width, height = image_size
+    image_center = (width / 2, height / 2)
     objects = []
     for index, detection in enumerate(detections, 1):
         corners = detection_corners(detection)
-        center_x = sum(x for x, _ in corners) / len(corners)
-        center_y = sum(y for _, y in corners) / len(corners)
-        dx, dy = center_x - width / 2, center_y - height / 2
+        center_x, center_y = _box_center(corners)
+        dx, dy = center_x - image_center[0], center_y - image_center[1]
         angle = obb_angle_degrees(detection)
         deviation = abs((angle - rules.angle_target_deg + 90) % 180 - 90)
         objects.append(OkObjectMeasurement(
@@ -475,7 +490,7 @@ def measure_ok_objects(
             center_y_px=center_y,
             offset_x_px=dx,
             offset_y_px=dy,
-            center_distance_px=math.hypot(dx, dy),
+            center_distance_px=math.dist((center_x, center_y), image_center),
         ))
     pairs = tuple(
         OkPairMeasurement(i, j, detection_edge_distance(first, second))
@@ -525,10 +540,7 @@ def _obb_rule_failures(measurements: ObbMeasurements) -> list[str]:
                 f"{rules.angle_target_deg:.2f}deg "
                 f"(allowed {rules.angle_tolerance_deg:.2f}deg)"
             )
-        if (
-            rules.max_center_distance_px is not None
-            and item.center_distance_px > rules.max_center_distance_px + 1e-6
-        ):
+        if not rules.allows_center_distance(item.center_distance_px):
             failures.append(
                 f"OK#{item.index} centre distance "
                 f"{item.center_distance_px:.2f}px exceeds "
@@ -565,9 +577,9 @@ def classify_detections(
 
     Duplicate groups require pairwise IoU >= ``ok_overlap_iou``. Each group's
     highest-confidence box is used for counting, centre and geometry checks.
-    NG containment always uses every original OK box, and input detections
-    are left intact for review. Set ``ok_overlap_iou`` to zero to disable
-    duplicate removal in every count mode.
+    NG overlap uses original OK boxes, subject to the optional centre-distance
+    limit. Input detections are left intact for review. Set ``ok_overlap_iou``
+    to zero to disable duplicate removal in every count mode.
     Set ``ok_count`` to None to require at least one OK object without an
     exact count; duplicate removal and the other checks still apply.
     At least one representative must meet ``center_tolerance``. Every
@@ -588,12 +600,23 @@ def classify_detections(
     raw_ok_count = len(ok_detections)
 
     if ok_detections:
+        overlap_ok_detections = ok_detections
+        if obb_rules is not None and obb_rules.max_center_distance_px is not None:
+            width, height = image_size
+            image_center = (width / 2, height / 2)
+            overlap_ok_detections = [
+                detection
+                for detection in ok_detections
+                if obb_rules.allows_center_distance(
+                    math.dist(_box_center(detection_corners(detection)), image_center)
+                )
+            ]
         qualifying_ng = [
             ng_detection
             for ng_detection in other_detections
             if any(
-                detection_is_contained(ng_detection, ok_detection)
-                for ok_detection in ok_detections
+                detection_iou(ng_detection, ok_detection) > 0
+                for ok_detection in overlap_ok_detections
             )
         ]
     else:
@@ -658,7 +681,7 @@ def classify_detections(
             f"{d.label}(id={d.class_id})" for d in qualifying_ng
         )
         return _ng_decision(
-            f"NG bbox contained by OK bbox: {labels}{overlap_note}",
+            f"NG bbox overlaps OK bbox: {labels}{overlap_note}",
             qualifying_ng,
             detections,
             measurements,
@@ -669,7 +692,7 @@ def classify_detections(
         reason=(
             f"detected {len(ok_detections)} OK object(s); "
             f"{centered_count} centre(s) inside image centre region; "
-            f"no contained NG bbox{overlap_note}"
+            f"no overlapping NG bbox{overlap_note}"
         ),
         folder="OK",
         measurements=measurements,
@@ -959,7 +982,10 @@ def add_obb_arguments(parser: Any) -> None:
     )
     parser.add_argument(
         "--ok-max-center-distance", type=float, default=None, metavar="PX",
-        help="Maximum OK OBB centre-to-image-centre distance in pixels.",
+        help=(
+            "Maximum OK OBB centre-to-image-centre distance in pixels. "
+            "Only OK boxes within this distance are checked for defect overlap."
+        ),
     )
     parser.add_argument(
         "--ok-min-edge-distance", type=float, default=None, metavar="PX",
@@ -1055,7 +1081,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         const=None,
         help=(
             "Require at least one OK object without an exact count; "
-            "duplicate removal, centre, containment and OBB limits still apply."
+            "duplicate removal, centre, defect overlap and OBB limits still apply."
         ),
     )
     parser.add_argument(

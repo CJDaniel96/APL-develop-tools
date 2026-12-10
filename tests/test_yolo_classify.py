@@ -265,6 +265,18 @@ class ClassificationTest(unittest.TestCase):
 
         self.assertTrue(result.is_ok)
 
+    def test_ng_bbox_requires_positive_overlap_area(self) -> None:
+        ok = detection(5, "good", self.ok_box)
+        for bbox, expected_folder in (
+            ((75, 40, 85, 50), "crack"),
+            ((10, 10, 90, 90), "crack"),
+            ((80, 40, 90, 50), "OK"),
+            ((80, 80, 90, 90), "OK"),
+        ):
+            with self.subTest(bbox=bbox):
+                result = self.classify([ok, detection(1, "crack", bbox)])
+                self.assertEqual(result.folder, expected_folder)
+
     def test_ng_inside_rotated_ok_is_ng(self) -> None:
         result = self.classify([
             GeometryTest.diamond,
@@ -279,6 +291,14 @@ class ClassificationTest(unittest.TestCase):
             detection(1, "crack", (21, 21, 29, 29)),
         ])
         self.assertTrue(result.is_ok)
+
+    def test_ng_partially_overlapping_rotated_ok_is_ng(self) -> None:
+        ok = GeometryTest.diamond
+        overlapping = detection(1, "crack", (65, 55, 75, 65))
+        touching = detection(2, "dent", (65, 65, 75, 75))
+        result = self.classify([ok, overlapping, touching])
+        self.assertFalse(result.is_ok)
+        self.assertEqual(result.qualifying_ng, (overlapping,))
 
     def test_no_ok_uses_lowest_ng_class_id(self) -> None:
         result = self.classify(
@@ -351,7 +371,7 @@ class ClassificationTest(unittest.TestCase):
         ], ok_count=None)
         self.assertFalse(result.is_ok)
         self.assertEqual(result.folder, "crack")
-        self.assertIn("NG bbox contained", result.reason)
+        self.assertIn("NG bbox overlaps", result.reason)
 
     def test_no_detections_uses_diagnostic_folder(self) -> None:
         result = self.classify([])
@@ -443,7 +463,7 @@ class ClassificationTest(unittest.TestCase):
                 result = self.classify(items, ok_count=ok_count)
                 self.assertFalse(result.is_ok)
                 self.assertEqual(result.folder, "crack")
-                self.assertIn("NG bbox contained", result.reason)
+                self.assertIn("NG bbox overlaps", result.reason)
 
     def test_exact_count_uses_distinct_objects_after_duplicate_removal(self) -> None:
         first = detection(5, "good", (25, 40, 35, 60))
@@ -476,7 +496,7 @@ class ClassificationTest(unittest.TestCase):
             ([], False, "at least one required"),
             ([ng], False, "at least one required"),
             ([ok], True, "detected 1 OK object(s)"),
-            ([ok, ng], False, "NG bbox contained"),
+            ([ok, ng], False, "NG bbox overlaps"),
             ([off_center], False, "outside image centre region"),
         ):
             with self.subTest(items=items):

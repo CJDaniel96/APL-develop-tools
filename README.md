@@ -515,16 +515,14 @@ CVAT review 的未標註影像與 Pascal VOC XML。
    使用 `--skip-ok-count` 時不限固定數量，但仍至少要有 1 個 OK 框。
 2. 去重後至少一個 OK 物件的中心位於影像中央區域；重複框使用信心最高的框。
    其餘鄰近物件可在中央區域之外，但仍接受間距與其他已啟用的幾何檢查。
-3. 其他 label 的 bbox 沒有完整落在任一 OK bbox 內。
+3. 其他 label 的框與用於缺陷比對的 OK 框之間沒有重疊面積。
 4. 若啟用 OBB 幾何門檻，角度、中心距離與物件最短邊距也都必須合格。
 
-其他 label 的框未完整包含在任一 OK 框內時不影響結果（包含只有部分重疊的框）；
-沒有偵測到 OK label、但有其他 label 時，直接判為 NG。若有多個有效 NG label，
-影像放在 class id 最小的 label 子資料夾。
-
-OBB 模型使用旋轉框的實際四個頂點判斷完整包含，邊界接觸也算包含；
-位於水平外接矩形內、卻在旋轉框外的 detection 不會因此被判為有效 NG。
-中心位置仍以框的中心計算，OK 數量與中央區域規則相同。
+缺陷框與任一用於比對的 OK 框只要有重疊面積就判 NG，部分重疊與完整包含都算。
+框只在邊或角接觸時，交集面積為零。OBB 模型使用旋轉框的實際四個頂點計算交集。
+預設使用所有原始 OK 框比對缺陷。啟用 `--ok-max-center-distance` 時，只使用框中心與影像中心
+距離在上限內的原始 OK 框。若完全沒有偵測到 OK label，但有其他 label，仍直接判為 NG。
+若有多個有效 NG label，影像放在 class id 最小的 label 子資料夾。
 
 程式會先依 **IoU**（交集面積 ÷ 聯集面積）去除同一物件的重複 OK 框，再檢查數量、
 中央位置與 OBB 幾何門檻；此步驟與固定數量檢查獨立，`--skip-ok-count` 也會執行。
@@ -534,7 +532,7 @@ OBB 模型使用旋轉框的實際四個頂點判斷完整包含，邊界接觸�
 分開的物件、只有部分重疊的物件仍分開檢查；若 A 與 B、B 與 C 達到門檻，但 A 與 C
 未達門檻，也不會把三個框全部合併。`--ok-overlap-iou 0` 可關閉所有模式的去重。
 
-缺陷包含關係仍檢查所有原始 OK 框，效果圖與 XML 也保留所有模型 detection。
+缺陷重疊檢查使用去重前符合上述條件的 OK 框，效果圖與 XML 也保留所有模型 detection。
 日誌會記錄原始／去重後的 OK 數量與 IoU 門檻，方便確認重複框處理。
 
 輸出結構：
@@ -601,7 +599,8 @@ uv run scripts/yolo_classify.py \
 要將這些情況判 NG，請設定正值。
 
 `--center-tolerance` 中央區域規則仍同時生效，但只要求至少一個去重後的 OK 物件中心符合。
-`--ok-max-center-distance` 則仍逐一檢查每個 OK 物件；若希望只使用此距離上限，
+`--ok-max-center-distance` 逐一檢查去重後的 OK 物件，也限定哪些原始 OK 框用於比對缺陷。
+若希望只使用此距離上限來限制中心位置，
 可設為 `--center-tolerance 0.5`。這些幾何門檻僅支援 OBB，套用到一般 detection 模型會回報設定錯誤。
 
 所有數量模式都會先執行前述重複框處理，只量測每組信心最高的代表框，
@@ -624,7 +623,7 @@ uv run scripts/yolo_classify.py \
 `--center-tolerance 0.25` 要求至少一個 OK 物件的中心位於影像中央 50% 區域。
 若主物件符合，鄰近元件即使靠近影像邊緣也不會單因中央位置判 NG；但仍參與所有間距配對。
 全部 OK 物件的中心都在中央區域外時仍判 NG。`0.5` 可將允許區域放寬到整張影像。
-其他 label 完整落在任一 OK 框內時，仍會判 NG。
+其他 label 與用於比對的 OK 框有重疊面積時，仍會判 NG。
 
 JSON 的 `measurements.objects` 包含各物件的四角座標、角度、相對目標角度的偏差及中心距離；
 `measurements.pairs` 包含每一對物件的最短邊距，`min_edge_distance_px` 是全圖最小值。
@@ -712,7 +711,7 @@ uv run scripts/yolo_classify.py -m ./best.pt -s ./IMAGES -o ./RESULTS \
 | `--center-tolerance` | `0.25` | 至少一個去重後的 OK bbox 中心須符合此水平、垂直容許比例 |
 | `--ok-angle-target` | `0` | OBB OK 框預期長軸角度，單位 degree，以 180° 為週期 |
 | `--ok-angle-tolerance` | 關閉 | 與目標角度的最大允許偏差，範圍 0–90° |
-| `--ok-max-center-distance` | 關閉 | OBB OK 框中心到影像中心的最大距離，單位 px |
+| `--ok-max-center-distance` | 關閉 | OBB OK 框中心到影像中心的最大距離，單位 px。只用上限內的 OK 框比對缺陷 |
 | `--ok-min-edge-distance` | 關閉 | 任兩個 OBB OK 框的最小允許間距，單位 px |
 | `--conf` | `0.25` | YOLO confidence threshold |
 | `--iou` | `0.7` | YOLO NMS IoU threshold |
@@ -889,7 +888,7 @@ uv run scripts/e2e_infer.py -i ./IMAGES -o ./RESULTS \
 | `--ok-overlap-iou` | `0.80` | 與 `yolo_classify.py` 相同的重複 OK 框判定；`0` 關閉 |
 | `--center-tolerance` | `0.25` | 至少一個去重後的 OK bbox 中心須符合此水平、垂直容許比例 |
 | `--ok-angle-target` / `--ok-angle-tolerance` | `0` / 關閉 | OBB OK 框的目標長軸角度與允許偏差，單位 degree |
-| `--ok-max-center-distance` | 關閉 | OBB OK 框中心距離影像中心的上限，單位 px |
+| `--ok-max-center-distance` | 關閉 | OBB OK 框中心到影像中心的最大距離，單位 px。只用上限內的 OK 框比對缺陷 |
 | `--ok-min-edge-distance` | 關閉 | 兩個 OBB OK 框間距的下限，單位 px |
 | `--save-ok-annotated` | 關閉 | 另外把 YOLO 判 OK 的複判素材寫到 `OK/` |
 | `--anomaly-model` | （必填） | `dinomaly` / `anomaly_dino` / `patchcore`，接受 `anomalydino`、`patch-core` 等別名 |
