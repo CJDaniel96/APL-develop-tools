@@ -20,9 +20,11 @@ the class-name folder of the qualifying NG detection with the smallest class
 id.  Rule failures without such a detection use a diagnostic folder.
 
 Each final category contains an ``inference`` directory for rendered
-detections and an ``original`` directory for source images plus Pascal VOC
+detections and an ``original`` directory for unannotated images plus Pascal VOC
 XML annotations.  The XML contains every detection returned by the model so
 that the image/annotation pairs can be imported into CVAT for review.
+With ``--auto-rotate-landscape``, portrait images are rotated before inference,
+and review images and annotations use the rotated orientation.
 OBB runs also save per-image JSON measurements, including all pairwise gaps.
 """
 
@@ -36,12 +38,23 @@ import re
 import shutil
 import sys
 import xml.etree.ElementTree as ET
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, fields
 from itertools import combinations
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Mapping, Sequence
 
 from PIL import Image
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts.rotate_images import (  # noqa: E402
+    _save_rotated as save_rotated,
+    orientation_for_size,
+)
 
 _LOGGER = logging.getLogger("yolo_classify")
 
@@ -1001,6 +1014,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="One image or a directory searched recursively.",
     )
     parser.add_argument(
+        "--auto-rotate-landscape",
+        action="store_true",
+        help=(
+            "Rotate portrait images to landscape before inference, "
+            "using pixel dimensions to determine orientation."
+        ),
+    )
+    parser.add_argument(
+        "--rotation",
+        choices=("clockwise", "counterclockwise"),
+        default="clockwise",
+        help="Direction of 90-degree rotations with --auto-rotate-landscape.",
+    )
+    parser.add_argument(
         "-o",
         "--output-dir",
         required=True,
@@ -1193,73 +1220,99 @@ def main(argv: list[str] | None = None) -> int:
     if args.device is not None:
         predict_options["device"] = args.device
 
-    for source in images:
-        stats.images_seen += 1
-        try:
-            results = model.predict(source=str(source), **predict_options)
-            if not results:
-                raise RuntimeError("model returned no result")
-            result = results[0]
-            detections = detections_from_result(result, names)
-            height, width = (int(value) for value in result.orig_shape)
-            decision = classify_detections(
-                detections=detections,
-                ok_class_id=ok_class_id,
-                ok_count=args.ok_count,
-                image_size=(width, height),
-                center_tolerance=args.center_tolerance,
-                ok_overlap_iou=args.ok_overlap_iou,
-                obb_rules=(
-                    obb_rules if getattr(result, "obb", None) is not None
-                    else None
-                ),
-            )
-        except Exception as exc:  # Keep processing the rest of a production run.
-            _LOGGER.warning("Inference failed for %s: %s", source, exc)
-            stats.inference_errors += 1
-            continue
+    with ExitStack() as cleanup:
+        rotation_dir: Path | None = None
+        for source in images:
+            stats.images_seen += 1
+            inference_source = source
+            try:
+                if args.auto_rotate_landscape:
+                    with Image.open(source) as image:
+                        if orientation_for_size(*image.size) == "portrait":
+                            if rotation_dir is None:
+                                rotation_dir = Path(cleanup.enter_context(
+                                    TemporaryDirectory(prefix="yolo-classify-")
+                                ))
+                            inference_source = rotation_dir / (
+                                f"rotated{source.suffix}"
+                            )
+                            save_rotated(
+                                image, inference_source,
+                                clockwise=args.rotation == "clockwise",
+                            )
+                            _LOGGER.debug("Rotated %s %s", source, args.rotation)
 
-        if decision.is_ok:
-            stats.ok += 1
-            category_dir = args.output_dir / "OK"
-            verdict = "OK"
-        else:
-            stats.ng += 1
-            category_dir = args.output_dir / "NG" / decision.folder
-            verdict = f"NG/{decision.folder}"
-        _LOGGER.info("%s -> %s (%s)", source, verdict, decision.reason)
+                results = model.predict(
+                    source=str(inference_source), **predict_options,
+                )
+                if not results:
+                    raise RuntimeError("model returned no result")
+                result = results[0]
+                detections = detections_from_result(result, names)
+                height, width = (int(value) for value in result.orig_shape)
+                decision = classify_detections(
+                    detections=detections,
+                    ok_class_id=ok_class_id,
+                    ok_count=args.ok_count,
+                    image_size=(width, height),
+                    center_tolerance=args.center_tolerance,
+                    ok_overlap_iou=args.ok_overlap_iou,
+                    obb_rules=(
+                        obb_rules if getattr(result, "obb", None) is not None
+                        else None
+                    ),
+                )
+            except Exception as exc:  # Keep processing the rest of a production run.
+                _LOGGER.warning("Inference failed for %s: %s", source, exc)
+                stats.inference_errors += 1
+                continue
 
-        targets = unique_output_targets(
-            category_dir,
-            source.name,
-            used_outputs,
-            args.on_exists,
-            include_measurements=decision.measurements is not None,
-        )
-        if targets is None:
-            stats.skipped_existing += 1
-            continue
-        used_outputs.update(targets.all())
+            if decision.is_ok:
+                stats.ok += 1
+                category_dir = args.output_dir / "OK"
+                verdict = "OK"
+            else:
+                stats.ng += 1
+                category_dir = args.output_dir / "NG" / decision.folder
+                verdict = f"NG/{decision.folder}"
+            _LOGGER.info("%s -> %s (%s)", source, verdict, decision.reason)
 
-        if args.dry_run:
-            continue
-        try:
-            save_review_artifacts(
-                result=result,
-                source=source,
-                targets=targets,
-                detections=detections,
-                image_size=(width, height),
-                decision=decision,
+            targets = unique_output_targets(
+                category_dir,
+                source.name,
+                used_outputs,
+                args.on_exists,
+                include_measurements=decision.measurements is not None,
             )
-            stats.saved += 1
-        except (OSError, ValueError) as exc:
-            _LOGGER.warning(
-                "Could not save artifacts for %s: %s",
-                source,
-                exc,
-            )
-            stats.save_errors += 1
+            if targets is None:
+                stats.skipped_existing += 1
+                continue
+            used_outputs.update(targets.all())
+
+            if args.dry_run:
+                continue
+            try:
+                if inference_source != source and any(
+                    path.exists() and path.samefile(source)
+                    for path in targets.all()
+                ):
+                    raise ValueError("Output would overwrite the input image")
+                save_review_artifacts(
+                    result=result,
+                    source=inference_source,
+                    targets=targets,
+                    detections=detections,
+                    image_size=(width, height),
+                    decision=decision,
+                )
+                stats.saved += 1
+            except (OSError, ValueError) as exc:
+                _LOGGER.warning(
+                    "Could not save artifacts for %s: %s",
+                    source,
+                    exc,
+                )
+                stats.save_errors += 1
 
     _LOGGER.info(
         "Done%s. Summary:\n%s",

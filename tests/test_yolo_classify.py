@@ -557,6 +557,79 @@ class ClassificationCliTest(unittest.TestCase):
                         self.assertEqual(exit_code, 2)
                 model_type.assert_not_called()
 
+    def test_cli_rotates_only_portraits_and_aligns_review_artifacts(self) -> None:
+        marker = (255, 0, 0)
+        cases = (
+            ((40, 80), [], (40, 80), (0, 0)),
+            ((40, 80), ["--auto-rotate-landscape"], (80, 40), (79, 0)),
+            (
+                (40, 80),
+                ["--auto-rotate-landscape", "--rotation", "counterclockwise"],
+                (80, 40),
+                (0, 39),
+            ),
+            ((80, 40), ["--auto-rotate-landscape"], (80, 40), (0, 0)),
+            ((40, 40), ["--auto-rotate-landscape"], (40, 40), (0, 0)),
+        )
+        for size, options, expected_size, marker_position in cases:
+            with self.subTest(size=size, options=options):
+                with tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    source = root / "part.png"
+                    image = Image.new("RGB", size)
+                    image.putpixel((0, 0), marker)
+                    image.save(source)
+                    source_bytes = source.read_bytes()
+                    width, height = expected_size
+                    bbox = [
+                        width // 4, height // 4,
+                        width * 3 // 4, height * 3 // 4,
+                    ]
+
+                    def predict(source: str, **_options: object) -> list[Results]:
+                        with Image.open(source) as model_input:
+                            self.assertEqual(model_input.size, expected_size)
+                            self.assertEqual(
+                                model_input.getpixel(marker_position), marker,
+                            )
+                            pixels = np.asarray(model_input)[..., ::-1].copy()
+                        return [Results(
+                            pixels, path=source, names={5: "good"},
+                            boxes=torch.tensor([[*bbox, 0.9, 5]]),
+                        )]
+
+                    with patch("ultralytics.YOLO") as model_type:
+                        model = model_type.return_value
+                        model.names = {5: "good"}
+                        model.predict.side_effect = predict
+                        with self.assertLogs("yolo_classify", level="INFO"):
+                            exit_code = main(self.arguments(root) + options)
+                        self.assertEqual(exit_code, 0)
+                        model.predict.assert_called_once()
+                        model_source = Path(model.predict.call_args.kwargs["source"])
+                    if size == expected_size:
+                        self.assertEqual(model_source, source)
+                    else:
+                        self.assertFalse(model_source.exists())
+                    self.assertEqual(source.read_bytes(), source_bytes)
+
+                    category = root / "out" / "OK"
+                    with Image.open(category / "original" / source.name) as original:
+                        self.assertEqual(original.size, expected_size)
+                        self.assertEqual(original.getpixel(marker_position), marker)
+                    with Image.open(category / "inference" / source.name) as preview:
+                        self.assertEqual(preview.size, expected_size)
+                    annotation = ET.parse(category / "original" / "part.xml")
+                    self.assertEqual(annotation.findtext("filename"), source.name)
+                    self.assertEqual(annotation.findtext("size/width"), str(width))
+                    self.assertEqual(annotation.findtext("size/height"), str(height))
+                    coordinates = ("xmin", "ymin", "xmax", "ymax")
+                    for coordinate, value in zip(coordinates, bbox, strict=True):
+                        self.assertEqual(
+                            annotation.findtext(f"object/bndbox/{coordinate}"),
+                            str(value),
+                        )
+
 
 class ReviewArtifactTest(unittest.TestCase):
     def test_obb_review_outputs_plot_and_enclosing_voc_box(self) -> None:

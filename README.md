@@ -505,7 +505,7 @@ uv run scripts/rotate_images.py \
 依判定結果存到 `OK` 或 `NG` 資料夾。模型任務由 Ultralytics 自動辨識，
 不需要另外指定 OBB 開關。
 每個最終分類會同時保存畫有 bbox、label 與 confidence 的推論效果圖，以及可匯入
-CVAT review 的原始影像與 Pascal VOC XML。
+CVAT review 的未標註影像與 Pascal VOC XML。
 
 ### 判定規則
 
@@ -545,7 +545,7 @@ OBB 模型使用旋轉框的實際四個頂點判斷完整包含，邊界接觸�
 │   ├── inference/
 │   │   └── image.jpg     # 畫有 YOLO 偵測結果
 │   └── original/
-│       ├── image.jpg     # 未修改的原始影像
+│       ├── image.jpg     # 送入模型的未標註影像
 │       └── image.xml     # Pascal VOC annotation
 └── NG/
     ├── scratch/          # NG label 名稱
@@ -647,6 +647,18 @@ uv run scripts/yolo_classify.py \
     --ok-count 1
 ```
 
+訓練前若有將豎圖轉成橫圖，推論時可加上 `--auto-rotate-landscape`：
+
+```bash
+uv run scripts/yolo_classify.py -m ./best.pt -s ./IMAGES -o ./RESULTS \
+    --ok-label component_ok --ok-count 1 --auto-rotate-landscape
+```
+
+啟用後會依實際像素寬高判斷，只有高度大於寬度的影像才會在推論前旋轉 90°。
+預設順時針，若訓練前處理採逆時針，請加上 `--rotation counterclockwise`。
+旋轉在暫存副本上進行。已旋轉的影像會在 `original/` 保存對應的橫向副本，
+讓推論效果圖、XML 和 OBB 量測使用同一方向。
+
 使用自行訓練的 OBB 模型時，沿用相同參數即可，`--ok-label` 須對應該模型的類別名稱：
 
 ```bash
@@ -677,7 +689,7 @@ uv run scripts/yolo_classify.py -m ./best.pt -s ./IMAGES -o ./RESULTS \
     --ok-label component_ok --ok-count 1 --center-tolerance 0.10
 ```
 
-只推論並顯示每張圖的判定，不寫入影像：
+只推論並顯示每張圖的判定，不輸出結果檔案：
 
 ```bash
 uv run scripts/yolo_classify.py -m ./best.pt -s ./IMAGES -o ./RESULTS \
@@ -690,6 +702,8 @@ uv run scripts/yolo_classify.py -m ./best.pt -s ./IMAGES -o ./RESULTS \
 | --- | --- | --- |
 | `-m`, `--model` | （必填） | detection／OBB 的 `.pt` 模型路徑或 Ultralytics 模型名稱 |
 | `-s`, `--source` | （必填） | 單一影像或要遞迴搜尋的目錄 |
+| `--auto-rotate-landscape` | 關閉 | 推論前將豎圖旋轉為橫圖 |
+| `--rotation` | `clockwise` | 啟用自動旋轉時的旋轉方向，亦可指定 `counterclockwise` |
 | `-o`, `--output-dir` | （必填） | 輸出根目錄；分類下建立 `inference/`、`original/` |
 | `--ok-label` | （必填） | 模型中代表 OK 的完整 label name，區分大小寫 |
 | `--ok-count` | 與 `--skip-ok-count` 擇一 | 去重後必須偵測到的精確 OK 物件數量，至少為 1 |
@@ -706,7 +720,7 @@ uv run scripts/yolo_classify.py -m ./best.pt -s ./IMAGES -o ./RESULTS \
 | `--device` | 自動 | 例如 `cpu`、`mps` 或 CUDA device `0` |
 | `--max-det` | `300` | 每張影像最大 detection 數 |
 | `--on-exists` | `suffix` | 已存在時：`suffix` / `skip` / `overwrite` |
-| `--dry-run` | 關閉 | 執行推論與分類，但不寫入影像 |
+| `--dry-run` | 關閉 | 執行推論與分類，但不輸出結果檔案 |
 
 單張影像推論或儲存失敗不會中斷整批工作，最後離開碼為 `1`；來源／模型／label
 無效時為 `2`；全部成功時為 `0`。
