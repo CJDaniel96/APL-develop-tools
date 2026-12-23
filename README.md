@@ -953,6 +953,31 @@ KMP_DUPLICATE_LIB_OK=TRUE uv run scripts/e2e_infer.py ...
 
 獨立入口 `python -m apl_solder.cli` 共用 yolo_classify 的 Detection、長軸、去重與分類規則。既有 CLI 不會自動啟用。從專案根目錄執行，使用 `uv sync` 安裝基本套件。若要匯出並驗證 ONNX，請改用 `uv sync --extra onnx`。首次使用預訓練權重需可下載或已有 timm 快取。設定在 configs/solder_siamese.yaml，預設 128×128 RGB 等比例補邊。每次指定新的輸出目錄。
 
+### 從 ChipRC OK / NG 資料夾建立訓練集
+
+每張影像需有一顆元件且兩端焊點完整可見。OK 目錄應只包含已確認雙側焊點正常的影像。兩個目錄會遞迴掃描，請分開存放，輸出請指定空目錄。原圖會保留。
+
+```bash
+uv run python scripts/prepare_chiprc_dataset.py \
+  --model models/best-obb.pt --body-label good \
+  --ok data/ChipRC/raw/OK --ng data/ChipRC/raw/NG \
+  --out data/ChipRC/prepared
+
+uv run python scripts/label_chiprc.py --source data/ChipRC/prepared
+```
+
+- `--body-label` 對應 OBB 模型中的元件本體類別，預設使用 YAML 的 `ok_label`。若好壞元件都有本體框，可重複指定，例如 `--body-label good --body-label bad`。請勿選用只框焊點或缺陷的類別。可加 `--device mps`、`--device cpu` 或 `--device 0`。
+- 若影像像是 `OK/B001/R1.jpg` 和 `NG/B001/R2.jpg`，請在裁切指令加上 `--board-regex '^([^/]+)/'`，以相對路徑第一層作為板號。若為 `B001_R1.jpg`，可用 `--board-regex '^([^_]+)_'`。每張都要能擷取板號。未指定時用 sample_id 逐圖分組，同板可能跨訓練與測試集。
+- `preview/` 顯示原圖與裁切框，`left/`、`right/` 存放對齊後的焊點。請先抽查裁切結果。讀圖失敗、去重後本體框數量不為一或裁切失敗的樣本列在 `review.csv`，不進入 GUI。
+- GUI 需要支援 Tkinter 的 Python。只審核 NG 來源，按預覽青框為左、橘框為右。按 `1` 左 NG、`2` 右 NG、`3` 雙 NG、`4` 雙 OK、`5` 排除、`0` 取消標註。左右方向鍵可回看與更正，`s` 跳到下一張待標。無法可靠判斷兩端品質時可排除。
+- 每次操作後自動儲存。重新開啟同一目錄會從第一張待標開始。請保留 `annotations.csv`，它記錄所有成功裁切的樣本與進度。GUI 會依此重建 `manifest.csv`，其中只含預設雙側正常的 OK 及已標註的 NG 來源樣本。不要同時開兩個視窗編輯同一目錄。
+
+確認待標數為零並檢查 review.csv 後，可用下列指令訓練。驗證集需涵蓋正常、異常焊點與品質相同、相異的配對。
+
+```bash
+uv run python -m apl_solder.cli train --source data/ChipRC/prepared/manifest.csv --out results/chiprc_v1
+```
+
 ### 準備資料
 
 原圖 CSV 範例（corners 是按周界排列的元件本體 OBB 絕對像素座標，影像相對 CSV 所在目錄）。每列一顆，標籤 0 為 OK，1 為 NG。
