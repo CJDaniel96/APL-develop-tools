@@ -920,3 +920,52 @@ KMP_DUPLICATE_LIB_OK=TRUE uv run scripts/e2e_infer.py ...
 
 程式碼遵循 [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html)：
 80 字元行寬、型別註記、以及 `Args:` / `Returns:` 區段的 docstring。
+
+## Chip R/C 爐後焊點複判
+
+獨立入口 `python -m apl_solder.cli` 共用 yolo_classify 的 Detection、長軸、去重與分類規則。既有 CLI 不會自動啟用。從專案根目錄執行，使用 `uv sync --extra e2e` 安裝含 timm、sklearn 的環境。ONNX 驗證另需 `uv pip install onnx onnxruntime`。首次使用預訓練權重需可下載或已有 timm 快取。設定在 configs/solder_siamese.yaml，預設 128×128 RGB 等比例補邊。每次指定新的輸出目錄。
+
+### 準備資料
+
+原圖 CSV 範例（corners 是按周界排列的元件本體 OBB 絕對像素座標，影像相對 CSV 所在目錄）。每列一顆，標籤 0 為 OK，1 為 NG。
+
+```csv
+sample_id,image_path,corners,left_label,right_label,component_label,package_type,part_number,board_id,batch_id
+b1_R1,images/R1.jpg,"[[60,80],[140,80],[140,120],[60,120]]",0,1,1,0603,R10K,b1,lot1
+```
+
+左右依影像長軸角 [-90°,90°) 定義，負軸綠框為左、正軸橘框為右。垂直附近可能換端，請用預覽確認。裁切已將兩側統一為外側朝左。可先空着兩側標籤產生 ROI，訓練前須補齊。也可直接提供 manifest.csv，把 image_path 和 corners 換成 left_image_path、right_image_path，右圖須已對齊。component_label 僅表示焊點 NG，留空時按 OR 推導。pair_label 以 XOR 計算。
+
+```bash
+python -m apl_solder.cli prepare --source raw.csv --out prepared
+python -m apl_solder.cli train --source prepared/manifest.csv --out run1
+python -m apl_solder.cli evaluate --source prepared/manifest.csv --checkpoint run1/best.pt --out evaluation
+python -m apl_solder.cli infer --source images --yolo best-obb.pt --checkpoint run1/best.pt --out predictions
+python -m apl_solder.cli export --checkpoint run1/best.pt --out deploy --device cpu
+```
+
+prepare 的 review.csv 收錄越界、尺寸不足或長軸不明的樣本。請依預覽調整 roi，再重新準備資料。train 和 prepare 可加 --config 指定同一 YAML。group 可選 board_id、batch_id 或 part_number，使用固定 seed 依群組切分約 70/15/15，請檢查 split.csv 各組缺陷覆蓋率。自動校準需驗證集同時有正常和異常焊點，以及品質相同和相異的配對。只有示例一列無法訓練。
+
+訓練採 AdamW、cosine scheduler、CUDA AMP、驗證 loss 早停。pos_weight 依左、右、配對排列。可設定 freeze_epochs。中斷後以相同設定及 manifest 加 --resume run1/last.pt 並改用新輸出目錄。history.csv 與 training_curve.png 記錄訓練過程。best.pt 依最低驗證 loss 保存。thresholds 留空時用驗證集 F2 最大值選共用單側門檻及獨立配對門檻，可指定 [left,right,pair] 覆寫。F2 僅供實驗，須依產線漏檢與過檢要求驗收。
+
+evaluate 使用同一份 manifest 的保留測試集，輸出 metrics.json、predictions.csv、混淆矩陣和 ROC/PR 圖。component_binary 只評估兩側任一超標，曲線以最大單側分數減其門檻計算。00/01/10/11 分列最終三種狀態。released_ng_rate 僅計入實際放行的 NG。此評估不含 YOLO 前段，也不含被 prepare 排除的樣本。
+
+infer 適用每圖一顆目標，ok_label 須對應 YOLO 元件本體類別。YOLO 判 NG 即保留，無偵測或無效 ROI 送 REVIEW。任一側超標判 NG，只有配對超標送 REVIEW。輸出分類原圖、ROI 預覽及 JSON/CSV。elapsed_ms 含讀圖、推論與預覽，未含分類複製。品質相同不保證雙側皆正常。
+
+export 產生 solder.onnx 和 settings.json，CPU Runtime 比對 batch 1、3。TensorRT 部署時為 left_roi 和 right_roi 設相同 batch 範圍，使用與 data.tensor 一致的 NCHW FP32 前處理，對三個 logits 執行 sigmoid，再套 checkpoint 門檻。請另以真實影像確認 FP16 誤差及延遲。
+
+### scripts/solder_symmetry.py — ROI Crop + SSIM + HOG
+
+沿用上方 e2e 環境和 ROI 設定，不需 Siamese checkpoint。以下三種輸入擇一，輸出目錄須為空。
+
+```bash
+python scripts/solder_symmetry.py -s images -m best-obb.pt --ok-label good -o symmetry_images
+python scripts/solder_symmetry.py -s raw.csv -o symmetry_raw
+python scripts/solder_symmetry.py -s prepared/manifest.csv -o symmetry_pairs
+```
+
+影像模式支援單檔或遞迴目錄，預期每張一顆本體。CSV 欄位同上，路徑相對 CSV，已裁好的左右圖須同尺寸且右圖已鏡像。CSV 模式不跑 YOLO。可用 --config 指定其他 ROI 設定。
+
+scores.csv 保留來源欄位與 folder 索引。各編號目錄有 left.png、right.png、heatmap.png，從 OBB 裁切時另有 preview.png。熱圖由截斷至 [0,1] 的 1−SSIM 產生，暖色代表局部差異較大。summary.json 記錄設定與計數。
+
+以灰階 96×64 計算 SSIM 與 HOG 餘弦相似度，綜合分數為 w × clip(SSIM,0,1) + (1−w) × HOG，--ssim-weight 預設 0.4。未指定 --threshold 時只量測（SCORED）。指定後低於門檻為 REVIEW，其餘為 PASS。無法定位、裁切越界或梯度不足送 REVIEW，YOLO 已判 NG 則 result 保留 NG。PASS 僅代表通過對稱檢查，兩側同時缺錫仍可能高度相似。請以真實驗證集分封裝和光源校準門檻。

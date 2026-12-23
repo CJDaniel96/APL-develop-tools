@@ -1,0 +1,24 @@
+backbone: convnextv2_atto.fcmae_ft_in1k
+pretrained: true
+embedding_dim: 128
+dropout: 0.2
+image_size: 128
+roi: {outside: 0.30, inside: 0.15, height: 1.20, min_pixels: 12, min_aspect: 1.1}
+augment: {brightness: 0.12, contrast: 0.12, saturation: 0.08, gamma: 0.12, blur: 0.1, noise: 0.015, swap: 0.5}
+batch_size: 32
+epochs: 100
+freeze_epochs: 0
+patience: 12
+backbone_lr: 0.0001
+head_lr: 0.0003
+weight_decay: 0.0001
+lambda_quality: 1.0
+lambda_pair: 0.5
+pos_weight: [1, 1, 1]
+seed: 42
+amp: true
+group: board_id
+thresholds: null
+ok_label: good
+confidence: 0.25
+center_tolerance: 0.5

@@ -1,0 +1,163 @@
+import csv
+import json
+
+import cv2
+import numpy as np
+import torch
+from sklearn.model_selection import GroupShuffleSplit
+from torchvision.transforms import functional as F
+
+from scripts.yolo_classify import Detection, obb_angle_degrees
+
+
+def rows(path):
+    with open(path, encoding="utf-8-sig") as f:
+        return list(csv.DictReader(f))
+
+
+def write(path, data):
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(
+            f, fieldnames=list(dict.fromkeys(k for r in data for k in r))
+        )
+        w.writeheader()
+        w.writerows(data)
+
+
+def crop(image, d, c):
+    p = np.asarray(d.polygon, dtype=float)
+    if p.shape != (4, 2) or not np.isfinite(p).all():
+        raise ValueError("invalid corners")
+    t = np.deg2rad(obb_angle_degrees(d))
+    u = np.array([np.cos(t), np.sin(t)])
+    v = np.array([-u[1], u[0]])
+    L, H = np.ptp(p @ u), np.ptp(p @ v)
+    w, h = round(L * (c["inside"] + c["outside"])), round(H * c["height"])
+    if min(w, h, H) < max(2, c["min_pixels"]) or L < H * c["min_aspect"]:
+        raise ValueError("small or ambiguous OBB")
+    preview = image.copy()
+    pair = []
+    for sign in (-1, 1):
+        q = np.float32(
+            [
+                p.mean(0) + sign * x * L * u + y * (h - 1) * v
+                for y in (-0.5, 0.5)
+                for x in (0.5 + c["outside"], 0.5 - c["inside"])
+            ]
+        )
+        if (q < 0).any() or (q > [image.shape[1] - 1, image.shape[0] - 1]).any():
+            raise ValueError("clipped ROI")
+        M = cv2.getAffineTransform(q[:3], np.float32([[0, 0], [w - 1, 0], [0, h - 1]]))
+        pair.append(cv2.warpAffine(image, M, (w, h)))
+        cv2.polylines(
+            preview,
+            [q[[0, 1, 3, 2]].astype("int32")],
+            True,
+            (0, 255, 0) if sign < 0 else (0, 150, 255),
+            1,
+        )
+    return pair, preview
+
+
+def save(path, img):
+    if not cv2.imwrite(str(path), img):
+        raise OSError(str(path))
+
+
+def prepare(src, out, c):
+    valid = []
+    bad = []
+    for i, r in enumerate(rows(src)):
+        try:
+            img = cv2.imread(str(src.parent / r["image_path"]))
+            if img is None:
+                raise ValueError("unreadable image")
+            p = tuple(map(tuple, json.loads(r["corners"])))
+            pair, preview = crop(
+                img, Detection(0, "body", 1, (0, 0, 0, 0), p), c["roi"]
+            )
+            save(out / f"{i}_preview.png", preview)
+            for side, img in zip(("left", "right"), pair):
+                name = f"{i}_{side}.png"
+                save(out / name, img)
+                r[side + "_image_path"] = name
+            valid.append(r)
+        except (ValueError, TypeError, cv2.error) as e:
+            bad.append(dict(r, status="REVIEW", reason=str(e)))
+    write(out / "manifest.csv", valid)
+    write(out / "review.csv", bad)
+
+
+def tensor(img, c, train=False):
+    if img is None or min(img.shape[:2]) < c["roi"]["min_pixels"]:
+        raise ValueError("invalid ROI")
+    x = F.to_tensor(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    if train:
+        a = c["augment"]
+        for key, fn in [
+            ("brightness", F.adjust_brightness),
+            ("contrast", F.adjust_contrast),
+            ("saturation", F.adjust_saturation),
+            ("gamma", F.adjust_gamma),
+        ]:
+            x = fn(x, 1 + (2 * torch.rand(()).item() - 1) * a[key])
+        if torch.rand(()) < a["blur"]:
+            x = F.gaussian_blur(x, 3)
+        x = (x + torch.randn_like(x) * a["noise"]).clamp(0, 1)
+    n = c["image_size"]
+    h, w = x.shape[-2:]
+    x = F.resize(x, [max(1, round(n * s / max(h, w))) for s in (h, w)])
+    h, w = x.shape[-2:]
+    return F.pad(
+        F.normalize(x, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+        [(n - w) // 2, (n - h) // 2, (n - w + 1) // 2, (n - h + 1) // 2],
+    )
+
+
+def split(src, c):
+    data = rows(src)
+    if len(set(r["sample_id"] for r in data)) != len(data):
+        raise ValueError("duplicate sample_id")
+    for r in data:
+        if not r[c["group"]].strip():
+            raise ValueError("missing group")
+        a, b = r["left_label"], r["right_label"]
+        if a not in ("0", "1") or b not in ("0", "1"):
+            raise ValueError("both side labels required")
+        if r.get("component_label") and r["component_label"] != max(a, b):
+            raise ValueError("inconsistent component label")
+        r.update(component_label=max(a, b), pair_label=int(a != b))
+
+    def cut(items, f):
+        i, j = next(
+            GroupShuffleSplit(1, test_size=f, random_state=c["seed"]).split(
+                items, groups=[r[c["group"]] for r in items]
+            )
+        )
+        return [[items[k] for k in ids] for ids in (i, j)]
+
+    trainval, test = cut(data, 0.15)
+    train, val = cut(trainval, 0.15 / 0.85)
+    return train, val, test
+
+
+class Pairs(torch.utils.data.Dataset):
+    def __init__(self, data, root, c, train=False):
+        self.data, self.root, self.c, self.train = data, root, c, train
+
+    def __len__(self):
+        return len(self.data)
+
+    def __getitem__(self, i):
+        r = self.data[i]
+        sides = ["left", "right"]
+        if self.train and torch.rand(()) < self.c["augment"]["swap"]:
+            sides.reverse()
+        x = [
+            tensor(
+                cv2.imread(str(self.root / r[s + "_image_path"])), self.c, self.train
+            )
+            for s in sides
+        ]
+        a, b = [int(r[s + "_label"]) for s in sides]
+        return *x, torch.tensor([a, b, a ^ b], dtype=torch.float32)

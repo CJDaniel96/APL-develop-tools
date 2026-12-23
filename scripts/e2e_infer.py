@@ -275,7 +275,14 @@ def orient_images(
         traces.append(trace)
         stats.images_seen += 1
         try:
-            with Image.open(source) as image:
+            try:
+                opened = Image.open(source)
+            except ModuleNotFoundError as exc:
+                # Ultralytics tries an optional HEIF decoder after PIL fails.
+                if exc.name != "pi_heif":
+                    raise
+                raise UnidentifiedImageError(f"Cannot decode {source}: {exc}") from exc
+            with opened as image:
                 image.load()
                 current = orientation_for_size(image.width, image.height)
                 trace.orientation = current
