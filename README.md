@@ -978,6 +978,20 @@ uv run python scripts/label_chiprc.py --source data/ChipRC/prepared
 uv run python -m apl_solder.cli train --source data/ChipRC/prepared/manifest.csv --out results/chiprc_v1
 ```
 
+### 少量 ChipRC 資料的離線擴增
+
+從已標註的原始 manifest.csv 開始，至少需要三個獨立群組。先確認 board_id 對應實際板號。若沿用逐圖分組，同板不同元件仍可能跨集合。以下指令適用於 PowerShell。
+
+```powershell
+uv run python scripts/augment_chiprc_dataset.py --source data/ChipRC/prepared/manifest.csv --out data/ChipRC/aug_v1 --ok-copies 1 --ng-copies 3
+uv run python -m apl_solder.cli train --source data/ChipRC/aug_v1/manifest.csv --config data/ChipRC/aug_v1/train.yaml --out results/chiprc_aug_v1
+uv run python -m apl_solder.cli evaluate --source data/ChipRC/aug_v1/manifest.csv --checkpoint results/chiprc_aug_v1/best.pt --out results/chiprc_eval_v1
+```
+
+工具先切分，再將所有原始 ROI 另存為 PNG，僅在訓練集新增變體。預設每對 00 多一份，每對 01、10、11 多三份。左右同步調整亮度、對比、gamma 和上下翻轉，分別加入輕微雜訊。輸出的 manifest.csv 以 dataset_split 固定集合，augmented_from 記錄原始 sample_id。每次重新擴增請使用原始清單和新的輸出目錄。
+
+請搭配輸出的 train.yaml 訓練，保留線上左右交換並關閉重複的影像效果。原設定若為自動校準且驗證集缺配對類別，工具會警告並在輸出設定使用固定門檻 [0.5, 0.5, 0.5]，僅供實驗。擴增無法產生缺少的缺陷類別或獨立板號。
+
 ### 準備資料
 
 原圖 CSV 範例（corners 是按周界排列的元件本體 OBB 絕對像素座標，影像相對 CSV 所在目錄）。每列一顆，標籤 0 為 OK，1 為 NG。
@@ -1000,6 +1014,8 @@ python -m apl_solder.cli export --checkpoint run1/best.pt --out deploy --device 
 ```
 
 prepare 的 review.csv 收錄越界、尺寸不足或長軸不明的樣本。請依預覽調整 roi，再重新準備資料。train 和 prepare 可加 --config 指定同一 YAML。group 可選 board_id、batch_id 或 part_number，使用固定 seed 依群組切分約 70/15/15，請檢查 split.csv 各組缺陷覆蓋率。自動校準需驗證集同時有正常和異常焊點，以及品質相同和相異的配對。只有示例一列無法訓練。
+
+訓練前會列出各集合的 pair_label 數量。左右標籤 00、11 屬於 0，01、10 屬於 1。自動校準時，若驗證集缺其中一類，程式固定測試集並依原群組規則最多再嘗試 99 次切分，尋找訓練集和驗證集均包含兩類的組合。若仍無法校準，程式會在建立模型前停止，請檢查輸出目錄的 split.csv。必要時補充不同板號的單側 NG 樣本。固定門檻可略過校準，但無法補足缺少的訓練樣本。
 
 訓練採 AdamW、cosine scheduler、CUDA AMP、驗證 loss 早停。pos_weight 依左、右、配對排列。可設定 freeze_epochs。中斷後以相同設定及 manifest 加 --resume run1/last.pt 並改用新輸出目錄。history.csv 與 training_curve.png 記錄訓練過程。best.pt 依最低驗證 loss 保存。thresholds 留空時用驗證集 F2 最大值選共用單側門檻及獨立配對門檻，可指定 [left,right,pair] 覆寫。F2 僅供實驗，須依產線漏檢與過檢要求驗收。
 

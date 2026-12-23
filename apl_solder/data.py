@@ -145,9 +145,9 @@ def tensor(img, c, train=False):
     )
 
 
-def split(src, c):
+def split(src, c, *, for_training=False):
     data = rows(src)
-    if len(set(r["sample_id"] for r in data)) != len(data):
+    if len({r["sample_id"] for r in data}) != len(data):
         raise ValueError("duplicate sample_id")
     for r in data:
         if not r[c["group"]].strip():
@@ -159,17 +159,52 @@ def split(src, c):
             raise ValueError("inconsistent component label")
         r.update(component_label=max(a, b), pair_label=int(a != b))
 
-    def cut(items, f):
-        i, j = next(
-            GroupShuffleSplit(1, test_size=f, random_state=c["seed"]).split(
-                items, groups=[r[c["group"]] for r in items]
-            )
-        )
-        return [[items[k] for k in ids] for ids in (i, j)]
+    if data and "dataset_split" in data[0]:
+        parts = {"train": [], "val": [], "test": []}
+        groups = {}
+        for r in data:
+            name = r["dataset_split"]
+            if name not in parts or (r.get("augmented_from") and name != "train"):
+                raise ValueError("invalid dataset_split or augmentation outside train")
+            if groups.setdefault(r[c["group"]], name) != name:
+                raise ValueError("group crosses dataset splits")
+            parts[name].append(r)
+        if not all(parts.values()):
+            raise ValueError("dataset_split requires train, val and test")
+        return parts["train"], parts["val"], parts["test"]
 
-    trainval, test = cut(data, 0.15)
-    train, val = cut(trainval, 0.15 / 0.85)
+    if len({r[c["group"]] for r in data}) < 3:
+        raise ValueError(
+            f"train/val/test require at least 3 distinct {c['group']} groups"
+        )
+
+    def cuts(items, f, attempts=1):
+        splitter = GroupShuffleSplit(attempts, test_size=f, random_state=c["seed"])
+        groups = [r[c["group"]] for r in items]
+        for i, j in splitter.split(items, groups=groups):
+            yield [items[k] for k in i], [items[k] for k in j]
+
+    trainval, test = next(cuts(data, 0.15))
+    # Preserve the original first draw and never resample the held-out test set.
+    candidates = cuts(trainval, 0.15 / 0.85, 100)
+    train, val = next(candidates)
+    if for_training and c["thresholds"] is None and not has_both_pairs(val):
+        group_counts = [
+            len({r[c["group"]] for r in trainval if r["pair_label"] == label})
+            for label in (0, 1)
+        ]
+        if min(group_counts) >= 2:
+            for alternative, validation in candidates:
+                if has_both_pairs(validation) and has_both_pairs(alternative):
+                    print("Resampled train/val for pair calibration (test unchanged).")
+                    return alternative, validation, test
+        print(f"Train+val groups per pair class (0, 1): {group_counts}")
     return train, val, test
+
+
+def has_both_pairs(items):
+    # An unequal pair alone already provides both pooled side classes.
+    return len({r["pair_label"] for r in items}) == 2
 
 
 class Pairs(torch.utils.data.Dataset):

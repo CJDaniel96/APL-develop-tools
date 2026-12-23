@@ -90,6 +90,33 @@ class Solder(unittest.TestCase):
             with self.assertRaises(ValueError):
                 split(path, C)
 
+    def test_pair_calibration_split(self):
+        from apl_solder.train import train
+
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            path = out / "data.csv"
+            data = [
+                dict(sample_id=i, board_id=i, left_label=i % 2, right_label=i % 2)
+                for i in range(20)
+            ]
+            write(path, data)
+            with self.assertRaisesRegex(ValueError, "validation needs pair_label"):
+                train(path, out, C, "cpu", None)
+            self.assertTrue((out / "split.csv").exists())
+            original, _, test = split(path, C)
+            for row in original[:2]:
+                sample = data[int(row["sample_id"])]
+                sample["right_label"] = 1 - sample["left_label"]
+            write(path, data)
+            parts = split(path, C, for_training=True)
+            self.assertEqual(parts, split(path, C, for_training=True))
+            self.assertEqual(parts[2], test)
+            for part in parts[:2]:
+                self.assertEqual({r["pair_label"] for r in part}, {0, 1})
+            fixed = dict(C, thresholds=[0.5] * 3)
+            self.assertEqual(split(path, fixed, for_training=True), split(path, C))
+
     def test_decisions(self):
         t = [0.5] * 3
         self.assertEqual(decide([0.9, 0.95, 0.05], t), "NG")

@@ -8,7 +8,7 @@ import torch
 from sklearn import metrics as m
 from torch.utils.data import DataLoader
 
-from .data import Pairs, split, write
+from .data import Pairs, has_both_pairs, split, write
 from .model import SolderSiameseNet, logits, objective
 
 
@@ -68,7 +68,7 @@ def train(src, out, c, device, resume):
     torch.manual_seed(seed)
     random.seed(seed)
     np.random.seed(seed)
-    tr, va, te = split(src, c)
+    tr, va, te = split(src, c, for_training=True)
     digest = hashlib.sha256(src.read_bytes()).hexdigest()
     write(
         out / "split.csv",
@@ -78,6 +78,15 @@ def train(src, out, c, device, resume):
             for r in part
         ],
     )
+    for name, part in zip(("train", "val", "test"), (tr, va, te)):
+        unequal = sum(r["pair_label"] for r in part)
+        print(f"{name}: pair_label 0={len(part) - unequal}, 1={unequal}", flush=True)
+    if c["thresholds"] is None and not has_both_pairs(va):
+        raise ValueError(
+            f"Cannot calibrate: validation needs pair_label 0 (00/11) and 1 (01/10). "
+            f"Check {out / 'split.csv'} and add missing pairs across independent "
+            f"{c['group']} groups. Fixed thresholds bypass calibration only."
+        )
     trainloader = DataLoader(
         Pairs(tr, src.parent, c, True), c["batch_size"], shuffle=True
     )
