@@ -568,12 +568,17 @@ OBB 的推論效果圖會畫出旋轉框。Pascal VOC XML 的 `<bndbox>` 使用�
 
 ```bash
 uv run python scripts/crop_voc_sides.py \
-    -i ./out/OK/original -o ./side_crops --label good
+    -i ./out/OK/original -o ./side_crops --label good --preview-dir ./previews
 ```
 
 `-i` 可指定單一 XML 或遞迴搜尋的目錄。標籤名稱區分大小寫，可重複指定
 `--label`。預設在 XML 同目錄依 `<filename>` 尋找原圖，找不到時改用與 XML
 同名的唯一影像。影像另存時可用 `--image-dir` 指定相同子目錄結構的根目錄。
+
+選用 `--preview-dir ./previews` 時，每份有裁切結果的 XML 會另存一張原尺寸預覽圖，
+例如 `previews/part_preview.png`。青色框表示左側裁切範圍，橘色框表示右側。
+同張圖的所有符合物件會一起標示，旋轉框保留原圖角度，超出原圖的部分不顯示。
+省略此參數就只輸出裁切圖。
 
 每個符合的物件輸出兩張 PNG，保留相對目錄。例如 `part.xml` 的第 2 個物件
 會產生 `part_0002_left.png` 和 `part_0002_right.png`。重跑會覆寫同名檔案。

@@ -44,6 +44,21 @@ class SideCropTests(unittest.TestCase):
             [Detection(1, "pin", 1, (20, 24, 80, 76), corners)],
         )
         self.assertEqual(main(["-i", str(self.root), "-o", str(self.out), "-l", "pin"]), 0)
+        preview_dir = self.root / "previews"
+        with_preview = self.root / "with_preview"
+        self.assertEqual(main([
+            "-i", str(self.root), "-o", str(with_preview), "-l", "pin",
+            "--preview-dir", str(preview_dir),
+        ]), 0)
+        with Image.open(preview_dir / "part_preview.png") as preview:
+            self.assertEqual(preview.size, self.image.size)
+            self.assertEqual(preview.getpixel((24, 18)), (0, 255, 255))
+            self.assertEqual(preview.getpixel((72, 54)), (255, 165, 0))
+            self.assertEqual(preview.getpixel((26, 32)), (26, 32, 255))
+        with Image.open(self.root / "part.png") as original:
+            self.assertEqual(original.tobytes(), self.image.tobytes())
+        for file in self.out.glob("*.png"):
+            self.assertEqual(file.read_bytes(), (with_preview / file.name).read_bytes())
         for side, cx, cy in [("left", 26, 32), ("right", 74, 68)]:
             with Image.open(self.out / f"part_0001_{side}.png") as crop:
                 self.assertEqual(crop.size, (20, 20))

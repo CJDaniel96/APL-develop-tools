@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 
 @dataclass(frozen=True)
@@ -43,7 +43,10 @@ def read_box(obj: ET.Element, degrees: bool) -> Box:
     return Box(cx, cy, width, height, math.radians(angle) if degrees else angle)
 
 
-def crop_side(image: Image.Image, box: Box, *, right: bool) -> Image.Image:
+def crop_side(
+    image: Image.Image, box: Box, *, right: bool,
+    preview: ImageDraw.ImageDraw | None = None,
+) -> Image.Image:
     # Map output pixel coordinates directly into the source, sampling only once.
     c, s = math.cos(box.angle), math.sin(box.angle)
     offset = box.width / 2 if right else -box.width / 2
@@ -51,10 +54,18 @@ def crop_side(image: Image.Image, box: Box, *, right: bool) -> Image.Image:
     size = max(1, round(box.height))
     half = box.height / 2
     scale = box.height / size
+    transform = (scale * c, -scale * s, x - half * (c - s),
+                 scale * s, scale * c, y - half * (s + c))
+    if preview is not None:
+        a, b, tx, d, e, ty = transform
+        corners = [
+            (round(a * u + b * v + tx), round(d * u + e * v + ty))
+            for u, v in ((0, 0), (size, 0), (size, size), (0, size))
+        ]
+        preview.polygon(corners, outline="orange" if right else "cyan",
+                        width=max(1, min(size // 8, max(2, max(image.size) // 800))))
     return image.transform(
-        (size, size), Image.Transform.AFFINE,
-        (scale * c, -scale * s, x - half * (c - s),
-         scale * s, scale * c, y - half * (s + c)),
+        (size, size), Image.Transform.AFFINE, transform,
         resample=Image.Resampling.BICUBIC, fillcolor="black",
     )
 
@@ -78,6 +89,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("-l", "--label", action="append", required=True, help="Repeat for multiple labels")
     parser.add_argument("--image-dir", type=Path, help="Image root mirroring the XML tree")
+    parser.add_argument("--preview-dir", type=Path,
+                        help="Save outlined originals here (left: cyan, right: orange)")
     parser.add_argument("--angle-unit", choices=("rad", "deg"), default="rad")
     args = parser.parse_args(argv)
     source = args.input
@@ -107,16 +120,25 @@ def main(argv: list[str] | None = None) -> int:
                 image = original.convert("RGB")
             output = args.output / relative
             output.mkdir(parents=True, exist_ok=True)
+            preview = image.copy() if args.preview_dir else None
+            draw = ImageDraw.Draw(preview) if preview is not None else None
+            before = written
             for index, obj in selected:
                 try:
                     box = read_box(obj, args.angle_unit == "deg")
                     for side in ("left", "right"):
-                        crop = crop_side(image, box, right=side == "right")
+                        crop = crop_side(image, box, right=side == "right", preview=draw)
                         crop.save(output / f"{xml.stem}_{index:04d}_{side}.png")
                         written += 1
                 except (ValueError, OSError, OverflowError) as exc:
                     print(f"{xml} object {index}: {exc}", file=sys.stderr)
                     errors += 1
+            if preview is not None and written > before:
+                target = args.preview_dir / relative / f"{xml.stem}_preview.png"
+                if target.resolve() == path.resolve():
+                    raise ValueError("Preview would overwrite the source image")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                preview.save(target)
         except (ET.ParseError, OSError, ValueError) as exc:
             print(f"{xml}: {exc}", file=sys.stderr)
             errors += 1
