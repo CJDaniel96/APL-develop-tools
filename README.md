@@ -951,7 +951,7 @@ KMP_DUPLICATE_LIB_OK=TRUE uv run scripts/e2e_infer.py ...
 
 ## Chip R/C 爐後焊點複判
 
-獨立入口 `python -m apl_solder.cli` 共用 yolo_classify 的 Detection、長軸、去重與分類規則。既有 CLI 不會自動啟用。從專案根目錄執行，使用 `uv sync --extra e2e` 安裝含 timm、sklearn 的環境。ONNX 驗證另需 `uv pip install onnx onnxruntime`。首次使用預訓練權重需可下載或已有 timm 快取。設定在 configs/solder_siamese.yaml，預設 128×128 RGB 等比例補邊。每次指定新的輸出目錄。
+獨立入口 `python -m apl_solder.cli` 共用 yolo_classify 的 Detection、長軸、去重與分類規則。既有 CLI 不會自動啟用。從專案根目錄執行，使用 `uv sync` 安裝基本套件。若要匯出並驗證 ONNX，請改用 `uv sync --extra onnx`。首次使用預訓練權重需可下載或已有 timm 快取。設定在 configs/solder_siamese.yaml，預設 128×128 RGB 等比例補邊。每次指定新的輸出目錄。
 
 ### 準備資料
 
