@@ -22,7 +22,7 @@ class SymmetryTest(unittest.TestCase):
             root = Path(tmp)
             x = np.zeros((201, 201, 3), np.uint8)
             x[:, 45:55] = 200
-            x[:, 146:156] = 200
+            x[:, 145:155] = 200
             save(root / "a.png", x)
             write(
                 root / "in.csv",

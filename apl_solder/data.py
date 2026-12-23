@@ -4,9 +4,11 @@ import json
 import cv2
 import numpy as np
 import torch
+from PIL import Image, ImageDraw
 from sklearn.model_selection import GroupShuffleSplit
 from torchvision.transforms import functional as F
 
+from scripts.crop_voc_sides import Box, crop_side
 from scripts.yolo_classify import Detection, obb_angle_degrees
 
 
@@ -32,6 +34,35 @@ def crop(image, d, c):
     u = np.array([np.cos(t), np.sin(t)])
     v = np.array([-u[1], u[0]])
     L, H = np.ptp(p @ u), np.ptp(p @ v)
+    # Old checkpoints embed the original proportional ROI configuration.
+    mode = c.get("mode", "legacy" if "outside" in c else "voc_square")
+    if mode == "legacy":
+        return _legacy_crop(image, p, u, v, L, H, c)
+    if mode != "voc_square":
+        raise ValueError("unknown ROI mode")
+    if round(H) < max(2, c["min_pixels"]) or L < H * c["min_aspect"]:
+        raise ValueError("small or ambiguous OBB")
+    center = p.mean(0)
+    # VOC fills outside pixels black. Reject these samples before scoring.
+    extent = (L / 2 + H / 2) * np.abs(u) + H / 2 * np.abs(v)
+    if np.any(center - extent < -1e-6) or np.any(
+        center + extent > np.array(image.shape[1::-1]) + 1e-6
+    ):
+        raise ValueError("clipped ROI")
+    box = Box(*center, L, H, t)
+    source = Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+    preview = source.copy()
+    draw = ImageDraw.Draw(preview)
+    pair = []
+    for right in (False, True):
+        side = crop_side(source, box, right=right, preview=draw)
+        if right:
+            side = side.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        pair.append(cv2.cvtColor(np.asarray(side), cv2.COLOR_RGB2BGR))
+    return pair, cv2.cvtColor(np.asarray(preview), cv2.COLOR_RGB2BGR)
+
+
+def _legacy_crop(image, p, u, v, L, H, c):
     w, h = round(L * (c["inside"] + c["outside"])), round(H * c["height"])
     if min(w, h, H) < max(2, c["min_pixels"]) or L < H * c["min_aspect"]:
         raise ValueError("small or ambiguous OBB")

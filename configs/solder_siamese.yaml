@@ -3,7 +3,7 @@ pretrained: true
 embedding_dim: 128
 dropout: 0.2
 image_size: 128
-roi: {outside: 0.30, inside: 0.15, height: 1.20, min_pixels: 12, min_aspect: 1.1}
+roi: {mode: voc_square, min_pixels: 12, min_aspect: 1.1}
 augment: {brightness: 0.12, contrast: 0.12, saturation: 0.08, gamma: 0.12, blur: 0.1, noise: 0.015, swap: 0.5}
 batch_size: 32
 epochs: 100

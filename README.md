@@ -962,7 +962,9 @@ sample_id,image_path,corners,left_label,right_label,component_label,package_type
 b1_R1,images/R1.jpg,"[[60,80],[140,80],[140,120],[60,120]]",0,1,1,0603,R10K,b1,lot1
 ```
 
-左右依影像長軸角 [-90°,90°) 定義，負軸綠框為左、正軸橘框為右。垂直附近可能換端，請用預覽確認。裁切已將兩側統一為外側朝左。可先空着兩側標籤產生 ROI，訓練前須補齊。也可直接提供 manifest.csv，把 image_path 和 corners 換成 left_image_path、right_image_path，右圖須已對齊。component_label 僅表示焊點 NG，留空時按 OR 推導。pair_label 以 XOR 計算。
+預設 `roi.mode: voc_square` 直接使用 scripts/crop_voc_sides.py 的 crop_side，以 OBB 兩端中點為中心、短邊為正方形邊長，雙三次插值校正角度。右圖裁後再水平翻轉，越界則送 REVIEW。含 outside 且未指定 mode 的舊設定與 checkpoint 沿用比例裁切。切換新方式時請重新 prepare、訓練模型並重新校準 SSIM／HOG 門檻。直接讀取已裁切的 manifest 不會重新裁圖。
+
+左右依影像長軸角 [-90°,90°) 定義，負軸青框為左、正軸橘框為右。垂直附近可能換端，請用預覽確認。裁切已將兩側統一為外側朝左。可先空着兩側標籤產生 ROI，訓練前須補齊。也可直接提供 manifest.csv，把 image_path 和 corners 換成 left_image_path、right_image_path，右圖須已對齊。component_label 僅表示焊點 NG，留空時按 OR 推導。pair_label 以 XOR 計算。
 
 ```bash
 python -m apl_solder.cli prepare --source raw.csv --out prepared

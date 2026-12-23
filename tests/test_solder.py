@@ -25,11 +25,11 @@ class Solder(unittest.TestCase):
     def test_crop(self):
         im = np.zeros((200, 200, 3), np.uint8)
         im[:, 45:57] = 200
-        im[:, 144:156] = 200
+        im[:, 143:155] = 200
         for angle in (0, 30, 90):
             p = cv2.boxPoints(((100, 100), (80, 40), angle))
             img = cv2.warpAffine(
-                im, cv2.getRotationMatrix2D((100, 100), -angle, 1), (200, 200)
+                im, cv2.getRotationMatrix2D((99.5, 99.5), -angle, 1), (200, 200)
             )
             (a, b), _ = crop(
                 img,
@@ -44,6 +44,25 @@ class Solder(unittest.TestCase):
                 Detection(0, "good", 1, (0, 0, 0, 0), tuple(map(tuple, p - 90))),
                 C["roi"],
             )
+
+    def test_voc_pixels(self):
+        from PIL import Image
+        from scripts.crop_voc_sides import Box, crop_side
+
+        im = np.random.default_rng(7).integers(256, size=(200, 200, 3), dtype=np.uint8)
+        for angle in (0, 30, -90):
+            points = cv2.boxPoints(((100, 100), (80, 40), angle))
+            det = Detection(0, "good", 1, (0, 0, 0, 0), tuple(map(tuple, points)))
+            pair, _ = crop(im, det, C["roi"])
+            box = Box(100, 100, 80, 40, np.deg2rad(angle))
+            for right, result in enumerate(pair):
+                expected = np.asarray(
+                    crop_side(Image.fromarray(im), box, right=bool(right))
+                )
+                if right:
+                    expected = expected[:, ::-1]
+                self.assertEqual(result.shape, (40, 40, 3))
+                np.testing.assert_allclose(result, expected, atol=1)
 
     def test_split(self):
         with tempfile.TemporaryDirectory() as d:
