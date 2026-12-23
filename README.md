@@ -562,7 +562,30 @@ CVAT 逐框 review、修正或補標。完全沒有 detection 時仍會產生不
 與 XML 會套用相同流水號，維持配對關係。
 
 OBB 的推論效果圖會畫出旋轉框。Pascal VOC XML 的 `<bndbox>` 使用各旋轉框的
-**水平外接矩形**，不保留旋轉角度或四角座標；匯入 CVAT 後會是一般矩形框。
+**水平外接矩形**，同一個物件另存擴充欄位 `<robndbox>` 供旋轉裁切使用。
+
+### 依 VOC 標籤裁切左右兩側
+
+```bash
+uv run python scripts/crop_voc_sides.py \
+    -i ./out/OK/original -o ./side_crops --label good
+```
+
+`-i` 可指定單一 XML 或遞迴搜尋的目錄。標籤名稱區分大小寫，可重複指定
+`--label`。預設在 XML 同目錄依 `<filename>` 尋找原圖，找不到時改用與 XML
+同名的唯一影像。影像另存時可用 `--image-dir` 指定相同子目錄結構的根目錄。
+
+每個符合的物件輸出兩張 PNG，保留相對目錄。例如 `part.xml` 的第 2 個物件
+會產生 `part_0002_left.png` 和 `part_0002_right.png`。重跑會覆寫同名檔案。
+正方形中心位於框的左右邊中點，邊長為框高（四捨五入至整數像素），超出原圖補黑。
+
+- 一般 `bndbox` 採用本專案的像素邊界座標，邊長為 `ymax - ymin`。
+- 優先使用 `robndbox` 的 `cx, cy, w, h, angle`，沿框的寬度方向取兩端並轉正。
+  本專案匯出的 OBB 以長軸為寬度方向。角度由水平向右順時針計算，預設為弧度。
+  外部檔若使用度數，請加 `--angle-unit deg`。也支援 `bndbox/angle`，
+  此時四個邊界值須描述旋轉前的矩形。
+- 舊版 XML 若只有水平外接矩形，只能水平裁切。要保留角度，請用新版
+  `yolo_classify.py` 重新匯出 OBB。
 
 ### OBB 角度、中心距離與物件間距
 

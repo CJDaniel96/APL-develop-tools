@@ -12,7 +12,7 @@ An image is OK only when:
 
 Both regular detection and oriented bounding box (OBB) models are supported.
 OBB overlap uses the rotated corners, while Pascal VOC annotations use
-the axis-aligned enclosing rectangle because VOC cannot retain rotation.
+the enclosing rectangle plus a robndbox extension for rotated crops.
 
 All original OK boxes are eligible for overlap checks unless a centre-distance
 limit is enabled, in which case only boxes within that distance are eligible.
@@ -916,6 +916,22 @@ def write_pascal_voc(
         ET.SubElement(box, "ymin").text = str(ymin)
         ET.SubElement(box, "xmax").text = str(xmax)
         ET.SubElement(box, "ymax").text = str(ymax)
+
+        if detection.polygon is not None:
+            cx, cy = _box_center(detection.polygon)
+            angle = math.radians(obb_angle_degrees(detection))
+            cos_a, sin_a = math.cos(angle), math.sin(angle)
+            # Project onto the same long axis used by OBB measurements.
+            def span(dx: float, dy: float) -> float:
+                values = [x * dx + y * dy for x, y in detection.polygon]
+                return max(values) - min(values)
+
+            rotated = ET.SubElement(item, "robndbox")
+            for key, value in (
+                ("cx", cx), ("cy", cy), ("w", span(cos_a, sin_a)),
+                ("h", span(-sin_a, cos_a)), ("angle", angle),
+            ):
+                ET.SubElement(rotated, key).text = str(value)
 
     ET.indent(annotation, space="  ")
     target.parent.mkdir(parents=True, exist_ok=True)
