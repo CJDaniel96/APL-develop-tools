@@ -83,12 +83,19 @@ def inspect(img, yolo, model, ck, device, out, i, row):
     return decide(p, ck["thresholds"])
 
 
-def infer(src, out, model, ck, device, weights):
+def infer(src, out, model, ck, device, weights, ok_label=None):
     from ultralytics import YOLO
 
     yolo = YOLO(str(weights))
-    if ck["config"]["ok_label"] not in yolo.names.values():
-        raise ValueError("unknown ok_label")
+    if ok_label is None:
+        ok_label = ck["config"].get("ok_label")
+    names = yolo.names
+    if ok_label not in names.values():
+        raise ValueError(
+            f"unknown ok_label {ok_label!r}. Use --ok-label with the exact "
+            f"YOLO class name (case-sensitive). Available classes: {names}"
+        )
+    ck = {**ck, "config": {**ck["config"], "ok_label": ok_label}}
     paths = (
         [src]
         if src.is_file()
@@ -145,6 +152,10 @@ def main():
             s.add_argument("--resume", type=Path)
         if cmd == "infer":
             s.add_argument("--yolo", type=Path, required=True)
+            s.add_argument(
+                "--ok-label",
+                help="YOLO OK body class name (case-sensitive, defaults to checkpoint)",
+            )
         s.add_argument(
             "--device",
             choices=["cpu", "cuda", "mps"],
@@ -173,7 +184,7 @@ def main():
     elif a.cmd == "evaluate":
         evaluate(a.source, out, model, ck, a.device)
     else:
-        infer(a.source.resolve(), out, model, ck, a.device, a.yolo)
+        infer(a.source.resolve(), out, model, ck, a.device, a.yolo, a.ok_label)
 
 
 if __name__ == "__main__":

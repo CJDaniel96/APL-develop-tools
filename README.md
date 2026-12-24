@@ -1009,7 +1009,7 @@ b1_R1,images/R1.jpg,"[[60,80],[140,80],[140,120],[60,120]]",0,1,1,0603,R10K,b1,l
 python -m apl_solder.cli prepare --source raw.csv --out prepared
 python -m apl_solder.cli train --source prepared/manifest.csv --out run1
 python -m apl_solder.cli evaluate --source prepared/manifest.csv --checkpoint run1/best.pt --out evaluation
-python -m apl_solder.cli infer --source images --yolo best-obb.pt --checkpoint run1/best.pt --out predictions
+python -m apl_solder.cli infer --source images --yolo best-obb.pt --ok-label good --checkpoint run1/best.pt --out predictions
 python -m apl_solder.cli export --checkpoint run1/best.pt --out deploy --device cpu
 ```
 
@@ -1021,7 +1021,9 @@ prepare 的 review.csv 收錄越界、尺寸不足或長軸不明的樣本。請
 
 evaluate 使用同一份 manifest 的保留測試集，輸出 metrics.json、predictions.csv、混淆矩陣和 ROC/PR 圖。component_binary 只評估兩側任一超標，曲線以最大單側分數減其門檻計算。00/01/10/11 分列最終三種狀態。released_ng_rate 僅計入實際放行的 NG。此評估不含 YOLO 前段，也不含被 prepare 排除的樣本。
 
-infer 適用每圖一顆目標，ok_label 須對應 YOLO 元件本體類別。YOLO 判 NG 即保留，無偵測或無效 ROI 送 REVIEW。任一側超標判 NG，只有配對超標送 REVIEW。輸出分類原圖、ROI 預覽及 JSON/CSV。elapsed_ms 含讀圖、推論與預覽，未含分類複製。品質相同不保證雙側皆正常。
+infer 適用每圖一顆目標。請將範例中的 `good` 換成 YOLO 正常元件本體的類別名稱，大小寫須一致。`--ok-label` 僅覆寫當次推論，省略時讀取 checkpoint 的 `ok_label`。名稱不符時會列出可用類別，無須重新訓練。
+
+YOLO 判 NG 即保留，無偵測或無效 ROI 送 REVIEW。任一側超標判 NG，只有配對超標送 REVIEW。輸出分類原圖、ROI 預覽及 JSON/CSV。elapsed_ms 含讀圖、推論與預覽，未含分類複製。品質相同不保證雙側皆正常。
 
 export 產生 solder.onnx 和 settings.json，CPU Runtime 比對 batch 1、3。TensorRT 部署時為 left_roi 和 right_roi 設相同 batch 範圍，使用與 data.tensor 一致的 NCHW FP32 前處理，對三個 logits 執行 sigmoid，再套 checkpoint 門檻。請另以真實影像確認 FP16 誤差及延遲。
 

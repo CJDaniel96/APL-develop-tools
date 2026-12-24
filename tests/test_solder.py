@@ -149,6 +149,46 @@ class Solder(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             export(SolderSiameseNet(C), C, Path(d))
 
+    def test_infer_ok_label(self):
+        from unittest.mock import patch
+
+        from apl_solder.cli import main
+
+        ck = {"config": {"ok_label": "good"}}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("apl_solder.cli.load", return_value=(None, ck)),
+            patch("ultralytics.YOLO") as yolo,
+            patch("apl_solder.cli.inspect", return_value="OK") as inspect,
+        ):
+            image = Path(tmp) / "input.png"
+            cv2.imwrite(str(image), np.zeros((32, 32, 3), np.uint8))
+            args = [
+                "cli",
+                "infer",
+                "--source",
+                str(image),
+                "--yolo",
+                "obb.pt",
+                "--checkpoint",
+                "best.pt",
+                "--out",
+            ]
+            yolo.return_value.names = {0: "ChipRC"}
+            with patch("sys.argv", args + [str(Path(tmp) / "bad")]):
+                with self.assertRaisesRegex(ValueError, "good.*--ok-label.*ChipRC"):
+                    main()
+            with patch(
+                "sys.argv", args + [str(Path(tmp) / "run"), "--ok-label", "ChipRC"]
+            ):
+                main()
+            self.assertEqual(inspect.call_args.args[3]["config"]["ok_label"], "ChipRC")
+            self.assertEqual(ck["config"]["ok_label"], "good")
+            yolo.return_value.names = {0: "good"}
+            with patch("sys.argv", args + [str(Path(tmp) / "default")]):
+                main()
+            self.assertEqual(inspect.call_args.args[3]["config"]["ok_label"], "good")
+
     def test_yolo_gate(self):
         from unittest.mock import Mock, patch
 
